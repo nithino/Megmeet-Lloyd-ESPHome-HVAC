@@ -34,11 +34,19 @@ class MegmeetClimate : public climate::Climate, public Component {
   void add_mode(climate::ClimateMode m, uint8_t raw) { modes_.push_back({m, raw}); }
   void add_fan_mode(climate::ClimateFanMode m, uint8_t raw) { fans_.push_back({m, raw}); }
   void add_custom_fan_mode(const char *name, uint8_t raw) { custom_fans_.push_back({name, raw}); }
+  // Extra fan level carried by a second bool DP: shown when the fan DP equals `raw` and the flag DP is 1
+  // (Lloyd: speed 1 = DP5 0 + DP108 1, speed 2 = DP5 0 + DP108 0).
+  void set_fan_flag(int dp, uint8_t raw, climate::ClimateFanMode mode) {
+    fan_flag_dp_ = dp;
+    fan_flag_raw_ = raw;
+    fan_flag_mode_ = mode;
+  }
 
  protected:
   void control(const climate::ClimateCall &call) override;
   climate::ClimateTraits traits() override;
   void update_mode_();
+  void update_fan_();
   void schedule_publish_();
 
   struct ModeMap {
@@ -71,6 +79,11 @@ class MegmeetClimate : public climate::Climate, public Component {
   bool have_power_{false};
   bool power_{false};
   int32_t mode_raw_{-1};
+  int fan_flag_dp_{-1};
+  uint8_t fan_flag_raw_{0};
+  climate::ClimateFanMode fan_flag_mode_{climate::CLIMATE_FAN_QUIET};
+  int32_t fan_raw_{-1};
+  bool fan_flag_{false};
   bool swing_v_{false};
   bool swing_h_{false};
 };

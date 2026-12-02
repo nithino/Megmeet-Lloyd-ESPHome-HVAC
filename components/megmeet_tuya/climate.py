@@ -15,6 +15,10 @@ CONF_MODES = "modes"
 CONF_FAN_MODE_DATAPOINT = "fan_mode_datapoint"
 CONF_FAN_MODES = "fan_modes"
 CONF_CUSTOM_FAN_MODES = "custom_fan_modes"
+CONF_FAN_FLAG = "fan_flag"
+CONF_DATAPOINT = "datapoint"
+CONF_FAN_RAW = "fan_value"
+CONF_FAN_MODE = "fan_mode"
 CONF_SWING_VERTICAL_DATAPOINT = "swing_vertical_datapoint"
 CONF_SWING_HORIZONTAL_DATAPOINT = "swing_horizontal_datapoint"
 
@@ -53,6 +57,14 @@ CONFIG_SCHEMA = climate.climate_schema(MegmeetClimate).extend(
         cv.Optional(CONF_FAN_MODES, default={}): cv.Schema({cv.one_of(*FAN_MODES, lower=True): cv.uint8_t}),
         # free-text fan mode name -> raw value (for levels without a standard name)
         cv.Optional(CONF_CUSTOM_FAN_MODES, default={}): cv.Schema({cv.string_strict: cv.uint8_t}),
+        # extra fan level = fan DP at `fan_value` AND bool DP `datapoint` = 1 (else the plain fan_modes entry)
+        cv.Optional(CONF_FAN_FLAG): cv.Schema(
+            {
+                cv.Required(CONF_DATAPOINT): cv.uint8_t,
+                cv.Required(CONF_FAN_RAW): cv.uint8_t,
+                cv.Required(CONF_FAN_MODE): cv.one_of(*FAN_MODES, lower=True),
+            }
+        ),
         cv.Optional(CONF_SWING_VERTICAL_DATAPOINT): cv.uint8_t,
         cv.Optional(CONF_SWING_HORIZONTAL_DATAPOINT): cv.uint8_t,
     }
@@ -78,6 +90,9 @@ async def to_code(config):
             cg.add(var.add_fan_mode(FAN_MODES[name], raw))
         for name, raw in config[CONF_CUSTOM_FAN_MODES].items():
             cg.add(var.add_custom_fan_mode(name, raw))
+        if CONF_FAN_FLAG in config:
+            ff = config[CONF_FAN_FLAG]
+            cg.add(var.set_fan_flag(ff[CONF_DATAPOINT], ff[CONF_FAN_RAW], FAN_MODES[ff[CONF_FAN_MODE]]))
     if CONF_SWING_VERTICAL_DATAPOINT in config:
         cg.add(var.set_swing_vertical_dp(config[CONF_SWING_VERTICAL_DATAPOINT]))
     if CONF_SWING_HORIZONTAL_DATAPOINT in config:

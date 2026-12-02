@@ -43,22 +43,15 @@ void MegmeetClimate::setup() {
   }
   if (fan_dp_ >= 0) {
     parent_->add_dp_listener(fan_dp_, [this](int32_t v) {
-      for (auto &f : fans_) {
-        if (f.raw == v) {
-          this->set_fan_mode_(f.fan);
-          schedule_publish_();
-          return;
-        }
-      }
-      for (auto &c : custom_fans_) {
-        if (c.raw == v) {
-          this->set_custom_fan_mode_(c.name);
-          schedule_publish_();
-          return;
-        }
-      }
-      ESP_LOGW(TAG, "Unmapped fan value %d", (int) v);
+      fan_raw_ = v;
+      update_fan_();
     });
+    if (fan_flag_dp_ >= 0) {
+      parent_->add_dp_listener(fan_flag_dp_, [this](int32_t v) {
+        fan_flag_ = v != 0;
+        update_fan_();
+      });
+    }
   }
   auto swing_cb = [this]() {
     if (swing_v_ && swing_h_)
@@ -98,6 +91,31 @@ void MegmeetClimate::update_mode_() {
     ESP_LOGW(TAG, "Unmapped mode value %d", (int) mode_raw_);
 }
 
+void MegmeetClimate::update_fan_() {
+  if (fan_raw_ < 0)
+    return;
+  if (fan_flag_dp_ >= 0 && fan_raw_ == fan_flag_raw_ && fan_flag_) {
+    this->set_fan_mode_(fan_flag_mode_);
+    schedule_publish_();
+    return;
+  }
+  for (auto &f : fans_) {
+    if (f.raw == fan_raw_) {
+      this->set_fan_mode_(f.fan);
+      schedule_publish_();
+      return;
+    }
+  }
+  for (auto &c : custom_fans_) {
+    if (c.raw == fan_raw_) {
+      this->set_custom_fan_mode_(c.name);
+      schedule_publish_();
+      return;
+    }
+  }
+  ESP_LOGW(TAG, "Unmapped fan value %d", (int) fan_raw_);
+}
+
 void MegmeetClimate::schedule_publish_() {
   // Query answers and write echoes arrive as bursts of DPs: publish once per burst.
   this->set_timeout("publish", 60, [this]() { this->publish_state(); });
@@ -112,6 +130,8 @@ climate::ClimateTraits MegmeetClimate::traits() {
     traits.add_supported_mode(m.mode);
   for (auto &f : fans_)
     traits.add_supported_fan_mode(f.fan);
+  if (fan_dp_ >= 0 && fan_flag_dp_ >= 0)
+    traits.add_supported_fan_mode(fan_flag_mode_);
   if (swing_v_dp_ >= 0 || swing_h_dp_ >= 0) {
     traits.add_supported_swing_mode(climate::CLIMATE_SWING_OFF);
     if (swing_v_dp_ >= 0)
@@ -148,9 +168,19 @@ void MegmeetClimate::control(const climate::ClimateCall &call) {
   }
   if (fan_dp_ >= 0) {
     if (call.get_fan_mode().has_value()) {
-      for (auto &f : fans_)
-        if (f.fan == *call.get_fan_mode())
+      auto want = *call.get_fan_mode();
+      if (fan_flag_dp_ >= 0 && want == fan_flag_mode_) {
+        parent_->write_dp(fan_dp_, fan_flag_raw_, DP_ENUM);
+        parent_->write_dp(fan_flag_dp_, 1, DP_BOOL);
+      } else {
+        for (auto &f : fans_) {
+          if (f.fan != want)
+            continue;
           parent_->write_dp(fan_dp_, f.raw, DP_ENUM);
+          if (fan_flag_dp_ >= 0 && f.raw == fan_flag_raw_)
+            parent_->write_dp(fan_flag_dp_, 0, DP_BOOL);
+        }
+      }
     } else if (call.has_custom_fan_mode()) {
       auto name = call.get_custom_fan_mode();
       for (auto &c : custom_fans_)
