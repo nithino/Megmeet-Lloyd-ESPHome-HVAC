@@ -1,61 +1,85 @@
 # Megmeet-Lloyd-ESPHome-HVAC
-UART based ESPHome component for Lloyd ACs using Megmeet inverter AC boards.
 
-## Status (2026-11-23)
-* **Reading and writing work.** The TX fault was a wiring problem (fixed 2026-11-23). The AC answers heartbeats,
-  product query (`Meg_Lloyd_AC_Gen`), working mode and DP queries, and echoes every accepted DP write within ~15-40 ms.
-* **Climate entity works**: `climate: - platform: megmeet_tuya` gives power, mode, target temperature, fan and
-  room temperature. State follows the AC's own reports, so IR-remote changes show up too.
+ESPHome component (`megmeet_tuya`) that controls Lloyd air conditioners with Megmeet inverter boards over the
+indoor unit's Wi-Fi module header. It replaces the original Wi-Fi module with an ESP32 and gives Home Assistant
+a full climate entity plus diagnostic sensors. Changes made with the IR remote show up in Home Assistant too.
 
-## Protocol (what is actually on the wire)
-The Wi-Fi module header speaks **9600 baud, 8N1, parity NONE**, Tuya-style framing:
+Tested on a cooling-only Lloyd inverter split AC with an ESP32-C3 (`esp32-c3-devkitm-1`).
+
+## Wiring
+
+Remove the original Wi-Fi module and connect the ESP32 to its header:
 
 ```
-55 AA | VER | CMD | LEN_HI LEN_LO | DATA ... | CHECKSUM (sum of all previous bytes, & 0xFF)
+   AC Wi-Fi module header                 ESP32-C3
+  ┌──────────────────────┐            ┌──────────────┐
+  │  TX  ────────────────┼──────────► │ GPIO21 (RX)  │
+  │  RX  ◄───────────────┼─────────── │ GPIO20 (TX)  │
+  │  GND ────────────────┼─────────── │ GND          │
+  │  VCC (power)  ───────┼─────────── │ 5V / 3V3 *   │
+  └──────────────────────┘            └──────────────┘
+
+  Optional IR receiver (38 kHz, e.g. TSOP/VS1838) OUT ──► GPIO3
 ```
 
-The AC sends `VER=00 CMD=07` (datapoint report) frames on its own about once per second, one 4-byte
-integer DP per frame, e.g. `55 AA 00 07 00 08 6D 02 00 04 00 00 00 1A 9B` = DP 109 (0x6D) = 26.
-With `handshake: true` (default) the component sends a heartbeat every 15 s and, on boot and after an AC restart,
-runs product query -> working mode -> network status (0x03 = 04) -> DP query (0x08). It also answers the AC's
-network-status (0x2B) and local-time (0x1C) requests.
+| AC header | ESP32-C3 | Notes |
+|-----------|----------|-------|
+| TX  | GPIO21 (UART RX) | AC → ESP |
+| RX  | GPIO20 (UART TX) | ESP → AC. Must really reach the AC's RX input (see below) |
+| GND | GND | Common ground is required |
+| VCC | 5V or 3V3 | * Measure the header voltage first and feed the matching ESP pin |
 
-> The older `megmeet_uart` component in this repo decodes "55 35 ..." 10-byte frames. Those were captured with
-> the UART set to EVEN parity, which was wrong, so that decoding is obsolete. It is kept only for history.
+- UART: **9600 baud, 8N1, parity NONE.**
+- The pin order on the header is different between boards. Check it with a multimeter while the AC is powered
+  and the module is removed. RX idles high (about 3.3 V or 5 V) and TX shows activity about once a second.
+- If the header's RX is a 5 V input and the ESP does not drive it reliably, add a level shifter (e.g. BSS138).
+- If the AC never replies to a heartbeat (`HB`, see below), the ESP TX → AC RX wire is almost always the cause.
 
-## Datapoints seen (AC running in Cool)
-| DP | Example | Probable meaning |
-|----|---------|------------------|
-| 109 | 26-27 | Room (return air) temperature, deg C - matches a separate room sensor |
-| 124 | 10-11 | Indoor coil (evaporator) temperature, deg C |
-| 135 | 30-32 | Outdoor ambient temperature, deg C |
-| 133 | 36-37 | Probably outdoor coil (condenser) temperature, deg C |
-| 134 | 62-63 | Probably compressor discharge temperature, deg C |
-| 122 | 242-244 | Mains supply voltage, V |
-| 136 | 376-380 | DC bus voltage (after PFC), V |
-| 112 | 459-463 | unknown |
-| 138 | 111-112 | unknown |
-| 131 | 2-3 | unknown (state/step) |
-| 123 | 21 | unknown |
+## Protocol
 
-| 137 | 0-38 | Compressor frequency, Hz (0 = compressor stopped) |
+Tuya-style framing:
 
-## Control datapoints (confirmed by write + echo, 2026-11-23)
-| DP | Type | Meaning | Values |
-|----|------|---------|--------|
-| 1 | bool | Power | 0 off, 1 on |
-| 2 | value | Target temperature | 16-31 deg C, step 1 (15 and 32 rejected) |
-| 4 | enum | Mode | 0 auto, 1 cool, 3 dry (forces fan 0), 4 fan only; 2 (heat) rejected - cooling-only unit |
-| 5 | enum | Fan | 0 auto, 1-4 accepted (1 low, 2 medium, 3 high, 4 max assumed, not verified physically); 5 rejected |
+```
+55 AA | VER | CMD | LEN_HI LEN_LO | DATA ... | CHECKSUM (sum of all previous bytes & 0xFF)
+```
 
-These are only sent in answer to a DP query or as the echo of a write, never unsolicited. Swing / turbo / eco DPs
-are not mapped yet.
+The AC reports datapoints (`VER 00, CMD 07`) about once a second. With `handshake: true` (the default) the
+component sends a heartbeat every 15 s. On boot and after an AC restart it also runs the init sequence: product
+query → working mode → network status → DP query. It answers the AC's network-status (0x2B) and local-time
+(0x1C) requests.
 
-## TX problem (solved)
-Phase 1 (2026-11-08) found the ESP TX line floating with no load: the wire did not reach the AC's RX input.
-After the wiring was fixed (2026-11-23) TX worked at normal (non-inverted) polarity.
+### Control datapoints
+
+| DP | Meaning | Values |
+|----|---------|--------|
+| 1   | Power | 0 off, 1 on |
+| 2   | Target temperature | 16–31 °C, step 1 |
+| 4   | Mode | 0 auto, 1 cool, 3 dry, 4 fan only (2 = heat, rejected on cooling-only units) |
+| 5   | Fan | 0 low, 1 medium, 2 high, 3 auto |
+| 108 | Quiet flag | With DP5 = 0: 1 = quiet (slowest), 0 = low |
+| 103 | Turbo | pulse |
+| 104 | Eco | |
+
+### Reported datapoints
+
+| DP | Meaning |
+|----|---------|
+| 109 | Room (return air) temperature, °C |
+| 124 | Indoor coil temperature, °C |
+| 135 | Outdoor ambient temperature, °C |
+| 137 | Compressor frequency, Hz (0 = stopped) |
+| 122 | Mains voltage, V |
+| 136 | DC bus voltage, V |
+| 133 / 134 | Probably outdoor coil / compressor discharge temperature, °C |
+| 112, 131, 138 | Unknown |
+
+Swing is not mapped yet.
 
 ## Usage
+
+[`megmeet_tuya.yaml`](megmeet_tuya.yaml) is a complete, working device config. Put your Wi-Fi credentials in
+`secrets.yaml` (`wifi_ssid`, `wifi_password`). The essentials are:
+
 ```yaml
 external_components:
   - source:
@@ -74,48 +98,42 @@ uart:
 megmeet_tuya:
   id: lloyd
   uart_id: uart_bus
-  # handshake: true          # default: heartbeats + init sequence
-  # heartbeat_interval: 15s
-  # link_timeout: 30s
 
 climate:
   - platform: megmeet_tuya
-    name: "Master AC"
+    name: "AC"
     power_datapoint: 1
     target_temperature_datapoint: 2
     current_temperature_datapoint: 109
     mode_datapoint: 4
-    modes:
-      auto: 0
-      cool: 1
-      dry: 3
-      fan_only: 4
+    modes: { auto: 0, cool: 1, dry: 3, fan_only: 4 }
     fan_mode_datapoint: 5
-    fan_modes:
-      auto: 0
-      low: 1
-      medium: 2
-      high: 3
-    custom_fan_modes:
-      Max: 4
-    visual:
-      min_temperature: 16
-      max_temperature: 31
-      temperature_step: 1
+    fan_modes: { low: 0, medium: 1, high: 2, auto: 3 }
+    fan_flag:            # quiet = DP5 0 + DP108 1
+      datapoint: 108
+      fan_value: 0
+      fan_mode: quiet
+    visual: { min_temperature: 16, max_temperature: 31, temperature_step: 1 }
 
 binary_sensor:
   - platform: megmeet_tuya
-    name: "Master AC UART Link"
-
-sensor:
-  - platform: megmeet_tuya
-    datapoint: 109
-    name: "Master AC Room Temperature"
-    unit_of_measurement: "°C"
-    device_class: temperature
+    name: "AC UART Link"
 ```
 
-TX helpers for lambdas: `id(lloyd).send_command(cmd, {payload}, version)`, `set_dp_bool(dp, v)`,
-`set_dp_value(dp, v)`, `set_dp_enum(dp, v)`, `write_dp(dp, v, fallback_type)`, `query_dps()`, `dump_dps()`,
-`send_raw({bytes})`, `set_tx_inverted(gpio, bool)`.
-See `megmeet_tuya.yaml` for the full device example.
+### Debug probe
+
+The example config adds a "UART TX Hex" text entity and a "UART TX Send" button. Type hex bytes
+(e.g. `55 AA 00 00 00 00 FF`) or one of these words, then press Send:
+
+- `HB`: send a heartbeat
+- `QUERY`: ask the AC for all DPs
+- `DUMP`: log every DP seen so far
+- `INV1` / `INV0`: invert or un-invert the TX signal (diagnostic)
+
+Lambda helpers: `id(lloyd).set_dp_bool(dp, v)`, `set_dp_value(dp, v)`, `set_dp_enum(dp, v)`, `query_dps()`,
+`dump_dps()`, `send_command(cmd, {payload})`, `send_raw({bytes})`.
+
+## Legacy
+
+`components/megmeet_uart` and `megmeet.yaml` are an early attempt based on a wrong parity setting (EVEN). They
+are obsolete and kept only for history. Use `megmeet_tuya`.

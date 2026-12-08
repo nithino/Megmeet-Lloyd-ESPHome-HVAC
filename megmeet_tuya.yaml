@@ -19,7 +19,6 @@ wifi:
   password: !secret wifi_password
   output_power: 15dB
   power_save_mode: none
-  use_address: 192.168.10.249
   ap:
     ssid: "Master-Ac-Lloyd Fallback Hotspot"
     password: !secret wifi_password
@@ -37,7 +36,9 @@ external_components:
 remote_receiver:
   id: rcvr
   pin: 3
-  dump: pronto
+  # Noise filter (phase 2): ignore glitches shorter than 200 us (real IR marks/spaces are >= ~300 us).
+  # dump: pronto removed - it only logged every noise burst.
+  filter: 200us
 
 infrared:
   - platform: ir_rf_proxy
@@ -53,23 +54,17 @@ uart:
   baud_rate: 9600
   parity: NONE
   rx_buffer_size: 1024
-  # Log only what WE transmit (received frames are decoded by megmeet_tuya)
-  debug:
-    direction: TX
-    dummy_receiver: false
-    after:
-      timeout: 5ms
-    sequence:
-      - lambda: UARTDebug::log_hex(direction, bytes, ' ');
 
-# Reads the AC's Tuya-style (55 AA, ver 00, cmd 07) datapoint stream. No heartbeats (AC never answers them).
+# Tuya-style (55 AA) link to the AC: the AC answers heartbeats, queries and writes.
+# handshake (default true): heartbeat every 15 s + init sequence on boot and after an AC restart.
 # UART sensors are averaged over 60 s: the AC re-sends values every 1-2 s and flips by +/-2 steps.
 megmeet_tuya:
   id: lloyd
   uart_id: uart_bus
 
 # Probe tool: type hex bytes into "UART TX Hex", then press "UART TX Send".
-# Special words: INV1 / INV0 = invert / un-invert TX signal (diagnostic), HB = send heartbeat.
+# Special words: INV1 / INV0 = invert / un-invert TX signal (diagnostic), HB = send heartbeat,
+# DUMP = log all known DPs, QUERY = ask the AC for all DPs.
 text:
   - platform: template
     id: uart_tx_hex
@@ -89,6 +84,8 @@ button:
           if (s == "INV1") { id(lloyd).set_tx_inverted(20, true); return; }
           if (s == "INV0") { id(lloyd).set_tx_inverted(20, false); return; }
           if (s == "HB") { id(lloyd).send_command(0x00, {}); return; }
+          if (s == "DUMP") { id(lloyd).dump_dps(); return; }
+          if (s == "QUERY") { id(lloyd).query_dps(); return; }
           std::vector<uint8_t> out;
           std::string tok;
           for (size_t i = 0; i <= s.size(); i++) {
@@ -100,6 +97,38 @@ button:
           }
           if (out.empty()) { ESP_LOGW("probe", "nothing to send"); return; }
           id(lloyd).send_raw(out);
+
+# "Master AC" climate entity. State follows the AC's own reports (remote changes included).
+# DP map (2026-11-23): 1 power, 2 target temp, 4 mode, 5 fan, 109 room temp.
+climate:
+  - platform: megmeet_tuya
+    name: "Master AC"
+    id: master_ac
+    power_datapoint: 1
+    target_temperature_datapoint: 2
+    current_temperature_datapoint: 109
+    mode_datapoint: 4
+    modes:
+      auto: 0
+      cool: 1
+      dry: 3
+      fan_only: 4
+    fan_mode_datapoint: 5
+    # Fan from remote presses (2026-12-03): speed 1 = DP5 0 + DP108 1, speed 2 = DP5 0 + DP108 0,
+    # speed 3 = DP5 1, speed 4 = DP5 2, auto = DP5 3. (DP5 4 is accepted by the AC but meaning unknown.)
+    fan_modes:
+      low: 0
+      medium: 1
+      high: 2
+      auto: 3
+    fan_flag:
+      datapoint: 108
+      fan_value: 0
+      fan_mode: quiet
+    visual:
+      min_temperature: 16
+      max_temperature: 31
+      temperature_step: 1
 
 binary_sensor:
   - platform: megmeet_tuya
@@ -153,6 +182,14 @@ sensor:
     filters:
       - throttle_average: 60s
     entity_category: diagnostic
+  - platform: megmeet_tuya
+    datapoint: 137
+    name: "Master AC Compressor Frequency"
+    unit_of_measurement: "Hz"
+    state_class: measurement
+    accuracy_decimals: 0
+    filters:
+      - throttle_average: 60s
   - platform: megmeet_tuya
     datapoint: 133
     name: "Master AC DP133"
