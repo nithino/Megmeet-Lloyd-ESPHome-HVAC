@@ -4,36 +4,54 @@ ESPHome component (`megmeet_tuya`) that controls Lloyd air conditioners with Meg
 indoor unit's Wi-Fi module header. It replaces the original Wi-Fi module with an ESP32 and gives Home Assistant
 a full climate entity plus diagnostic sensors. Changes made with the IR remote show up in Home Assistant too.
 
-Tested on a cooling-only Lloyd inverter split AC with an ESP32-C3 (`esp32-c3-devkitm-1`).
+Tested on a cooling-only Lloyd inverter split AC with an ESP32-C3 (`esp32-c3-devkitm-1`) and a
+BSS138 3.3 V ↔ 5 V level shifter.
 
 ## Wiring
 
-Remove the original Wi-Fi module and connect the ESP32 to its header:
+### Where the Wi-Fi port is
+
+The Wi-Fi port is on the control PCB inside the indoor unit's wiring compartment, usually under the indoor unit's
+lid. It is a 4-pin header labelled **WIFI**, printed **5V · RX · TX · GND**. Unplug the original Wi-Fi module
+from it (if there is one) and connect the ESP32 in its place.
+
+![Indoor unit control PCB with the WIFI header (5V, RX, TX, GND), next to the ALC and DISPLAY connectors](images/IMG_2332.JPG)
+
+### Level shifter (required)
+
+The AC side of the header works at **5 V logic**, but the ESP32's GPIOs are **3.3 V** and are not 5 V tolerant.
+Put a **bi-directional logic level shifter (3.3 V ↔ 5 V)**, such as a BSS138 module, between the AC's RX/TX pins
+and the ESP32's GPIOs. Wired directly, the ESP's RX can be damaged by the AC's 5 V TX, and the AC may not
+reliably detect the ESP's 3.3 V TX.
 
 ```
-   AC Wi-Fi module header                 ESP32-C3
-  ┌──────────────────────┐            ┌──────────────┐
-  │  TX  ────────────────┼──────────► │ GPIO21 (RX)  │
-  │  RX  ◄───────────────┼─────────── │ GPIO20 (TX)  │
-  │  GND ────────────────┼─────────── │ GND          │
-  │  VCC (power)  ───────┼─────────── │ 5V / 3V3 *   │
-  └──────────────────────┘            └──────────────┘
+  AC WIFI header          Level shifter (BSS138)            ESP32-C3
+ ┌────────────┐        ┌──────────────────────────┐      ┌─────────────┐
+ │ TX  ───────┼───────►│ HV1  ──────────────► LV1 │─────►│ GPIO21 (RX) │
+ │ RX  ◄──────┼────────│ HV2  ◄────────────── LV2 │◄─────│ GPIO20 (TX) │
+ │            │        │                          │      │             │
+ │ 5V  ───────┼───┬───►│ HV                    LV │◄─────│ 3V3         │
+ │            │   └────┼──────────────────────────┼─────►│ 5V / VIN    │
+ │ GND ───────┼───────►│ GND                  GND │◄────►│ GND         │
+ └────────────┘        └──────────────────────────┘      └─────────────┘
+       (5 V logic)                                          (3.3 V logic)
 
   Optional IR receiver (38 kHz, e.g. TSOP/VS1838) OUT ──► GPIO3
 ```
 
-| AC header | ESP32-C3 | Notes |
-|-----------|----------|-------|
-| TX  | GPIO21 (UART RX) | AC → ESP |
-| RX  | GPIO20 (UART TX) | ESP → AC. Must really reach the AC's RX input (see below) |
-| GND | GND | Common ground is required |
-| VCC | 5V or 3V3 | * Measure the header voltage first and feed the matching ESP pin |
+| AC header | Level shifter | ESP32-C3 | Notes |
+|-----------|---------------|----------|-------|
+| 5V  | HV  | 5V / VIN | Powers the ESP board and the shifter's 5 V side |
+| —   | LV  | 3V3 | The shifter's 3.3 V side reference, from the ESP's 3V3 pin |
+| TX  | HV1 ↔ LV1 | GPIO21 (UART RX) | AC → ESP |
+| RX  | HV2 ↔ LV2 | GPIO20 (UART TX) | ESP → AC |
+| GND | GND (both sides) | GND | Common ground is required |
 
 - UART: **9600 baud, 8N1, parity NONE.**
-- The pin order on the header is different between boards. Check it with a multimeter while the AC is powered
-  and the module is removed. RX idles high (about 3.3 V or 5 V) and TX shows activity about once a second.
-- If the header's RX is a 5 V input and the ESP does not drive it reliably, add a level shifter (e.g. BSS138).
-- If the AC never replies to a heartbeat (`HB`, see below), the ESP TX → AC RX wire is almost always the cause.
+- The header labels above are from one Lloyd/Megmeet board. Check yours against the silkscreen, and with a
+  multimeter if in doubt: RX idles at about 5 V and TX shows activity about once a second.
+- If the AC never replies to a heartbeat (`HB`, see below), check the ESP TX → shifter → AC RX path first. If
+  needed, try swapping TX and RX.
 
 ## Protocol
 
